@@ -30,6 +30,7 @@ const AIChat = lazy(() => import('../components/tools/AIChat'));
 const VideoEditor = lazy(() => import('../components/tools/VideoEditor'));
 const PhotoEditor = lazy(() => import('../components/tools/PhotoEditor'));
 const Canvas = lazy(() => import('../components/tools/Canvas'));
+const ProductionPack = lazy(() => import('../components/tools/ProductionPack'));
 const WritingArea = lazy(() => import('../components/tools/WritingArea'));
 const Vault = lazy(() => import('../components/tools/Vault'));
 const YouTubeStats = lazy(() => import('../components/YouTubeStats'));
@@ -349,6 +350,7 @@ const MyProjects = () => {
         { id: 'photo-editor', title: "Photo Editor", icon: <IconPhoto className="h-full w-full text-neutral-500 dark:text-neutral-300" /> },
         { id: 'canvas', title: "Canvas", icon: <IconBrush className="h-full w-full text-neutral-500 dark:text-neutral-300" /> },
         { id: 'writing-area', title: "Writing Area", icon: <IconFileText className="h-full w-full text-neutral-500 dark:text-neutral-300" /> },
+        { id: 'production-pack', title: "YouTube Production Pack", icon: <IconFileText className="h-full w-full text-indigo-300" /> },
     ], []);
 
     const links = useMemo(() => tools.map(tool => ({
@@ -441,6 +443,9 @@ const MyProjects = () => {
                         >
                             <WritingArea projectId={selectedProject} token={token} />
                         </motion.div>
+                    )}
+                    {activeTool === 'production-pack' && (
+                        <ProductionPack key={selectedProject} projectId={selectedProject} token={token} />
                     )}
                     {!activeTool && (
                         <motion.div 

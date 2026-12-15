@@ -4,6 +4,7 @@ import os
 import time
 import tempfile
 import re
+from functools import wraps
 import requests
 from flask import Flask, request, Response, stream_with_context, send_file, jsonify
 from flask_cors import CORS
@@ -12,6 +13,7 @@ from google import genai
 from bson import ObjectId
 
 import config
+from production_pack import PackInputError, generate_pack
 
 
 class MongoJSONEncoder(json.JSONEncoder):
@@ -2436,62 +2438,73 @@ def delete_task(task_id):
 # --- WORKSPACE ROUTES ---
 
 
+def workspace_owner(handler):
+    @token_required
+    @wraps(handler)
+    def protected(project_id):
+        if not ObjectId.is_valid(project_id):
+            return jsonify({"error": "Project not found"}), 404
+        selector = {"_id": ObjectId(project_id), "userId": request.user_id}
+        project = projects_collection.find_one(selector, {"workspace": 1} if request.method == "GET" else {"_id": 1})
+        if not project:
+            return jsonify({"error": "Project not found"}), 404
+        return handler(project_id, selector, project.get("workspace") or {})
+
+    return protected
+
+
+def workspace_write(selector, update):
+    if not projects_collection.update_one(selector, update).matched_count:
+        return jsonify({"error": "Project not found"}), 404
+    return None
+
+
 @app.route("/projects/<project_id>/workspace/canvas", methods=["GET"])
-def get_canvas(project_id):
+@workspace_owner
+def get_canvas(project_id, selector, workspace):
     """Get canvas data for a project"""
-    project = projects_collection.find_one({"_id": ObjectId(project_id)})
-    if project:
-        workspace = project.get("workspace", {})
-        return jsonify({"canvas": workspace.get("canvas", "")})
-    return jsonify({"error": "Project not found"}), 404
+    return jsonify({"canvas": workspace.get("canvas", "")})
 
 
 @app.route("/projects/<project_id>/workspace/canvas", methods=["PUT"])
-def save_canvas(project_id):
+@workspace_owner
+def save_canvas(project_id, selector, workspace):
     """Save canvas data for a project"""
     data = request.json
     canvas_data = data.get("canvas", "")
 
-    projects_collection.update_one(
-        {"_id": ObjectId(project_id)}, {"$set": {"workspace.canvas": canvas_data}}
-    )
-    return jsonify({"status": "saved"})
+    failure = workspace_write(selector, {"$set": {"workspace.canvas": canvas_data}})
+    return failure or jsonify({"status": "saved"})
 
 
 @app.route("/projects/<project_id>/workspace/writing", methods=["GET"])
-def get_writing(project_id):
+@workspace_owner
+def get_writing(project_id, selector, workspace):
     """Get writing content for a project"""
-    project = projects_collection.find_one({"_id": ObjectId(project_id)})
-    if project:
-        workspace = project.get("workspace", {})
-        return jsonify({"writing": workspace.get("writing", "")})
-    return jsonify({"error": "Project not found"}), 404
+    return jsonify({"writing": workspace.get("writing", "")})
 
 
 @app.route("/projects/<project_id>/workspace/writing", methods=["PUT"])
-def save_writing(project_id):
+@workspace_owner
+def save_writing(project_id, selector, workspace):
     """Save writing content for a project"""
     data = request.json
     writing_content = data.get("writing", "")
 
-    projects_collection.update_one(
-        {"_id": ObjectId(project_id)}, {"$set": {"workspace.writing": writing_content}}
-    )
-    return jsonify({"status": "saved"})
+    failure = workspace_write(selector, {"$set": {"workspace.writing": writing_content}})
+    return failure or jsonify({"status": "saved"})
 
 
 @app.route("/projects/<project_id>/workspace/chat", methods=["GET"])
-def get_chat_history(project_id):
+@workspace_owner
+def get_chat_history(project_id, selector, workspace):
     """Get chat history for a project"""
-    project = projects_collection.find_one({"_id": ObjectId(project_id)})
-    if project:
-        workspace = project.get("workspace", {})
-        return jsonify({"chatHistory": workspace.get("chatHistory", [])})
-    return jsonify({"error": "Project not found"}), 404
+    return jsonify({"chatHistory": workspace.get("chatHistory", [])})
 
 
 @app.route("/projects/<project_id>/workspace/chat", methods=["POST"])
-def add_chat_message(project_id):
+@workspace_owner
+def add_chat_message(project_id, selector, workspace):
     """Add a chat message to project history"""
     data = request.json
     message = {
@@ -2501,14 +2514,13 @@ def add_chat_message(project_id):
         "timestamp": datetime.datetime.now().isoformat(),
     }
 
-    projects_collection.update_one(
-        {"_id": ObjectId(project_id)}, {"$push": {"workspace.chatHistory": message}}
-    )
-    return jsonify({"status": "added", "message": message})
+    failure = workspace_write(selector, {"$push": {"workspace.chatHistory": message}})
+    return failure or jsonify({"status": "added", "message": message})
 
 
 @app.route("/projects/<project_id>/workspace/upload", methods=["POST"])
-def upload_media(project_id):
+@workspace_owner
+def upload_media(project_id, selector, workspace):
     """Upload media to Cloudinary and save reference"""
 
     if "file" not in request.files:
@@ -2516,6 +2528,8 @@ def upload_media(project_id):
 
     file = request.files["file"]
     media_type = request.form.get("type", "image")
+    if media_type not in ("image", "video"):
+        return jsonify({"error": "Unsupported media type"}), 400
 
     # Check file size
     file.seek(0, 2)  # Seek to end
@@ -2541,9 +2555,10 @@ def upload_media(project_id):
             "uploadedAt": datetime.datetime.now().isoformat(),
         }
 
-        projects_collection.update_one(
-            {"_id": ObjectId(project_id)}, {"$push": {"workspace.media": media_entry}}
-        )
+        failure = workspace_write(selector, {"$push": {"workspace.media": media_entry}})
+        if failure:
+            delete_media(media_entry["publicId"], resource_type=media_type)
+            return failure
 
         return jsonify(media_entry), 201
     except Exception as e:
@@ -2551,13 +2566,43 @@ def upload_media(project_id):
 
 
 @app.route("/projects/<project_id>/workspace/media", methods=["GET"])
-def get_media(project_id):
+@workspace_owner
+def get_media(project_id, selector, workspace):
     """Get all media for a project"""
-    project = projects_collection.find_one({"_id": ObjectId(project_id)})
-    if project:
-        workspace = project.get("workspace", {})
-        return jsonify({"media": workspace.get("media", [])})
-    return jsonify({"error": "Project not found"}), 404
+    return jsonify({"media": workspace.get("media", [])})
+
+
+@app.route("/projects/<project_id>/workspace/production-pack", methods=["GET", "PUT", "POST"])
+@workspace_owner
+def production_pack(project_id, selector, workspace):
+    if request.method == "GET":
+        return jsonify({"draft": workspace.get("productionPack")})
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required"}), 400
+
+    if request.method == "PUT":
+        draft = data.get("draft")
+        if (not isinstance(draft, dict) or not isinstance(draft.get("text"), str)
+                or not isinstance(draft.get("citations"), list)
+                or not isinstance(draft.get("unverifiedMarkers"), list)):
+            return jsonify({"error": "A draft is required"}), 400
+        if len(draft["text"]) > 22_000 or len(json.dumps(draft, ensure_ascii=False).encode()) > 180_000:
+            return jsonify({"error": "The draft is too large"}), 400
+        failure = workspace_write(selector, {"$set": {"workspace.productionPack": draft}})
+        return failure or jsonify({"status": "saved"})
+
+    if nvidia_client is None:
+        return jsonify({"error": "The AI provider is unavailable"}), 503
+
+    try:
+        return jsonify(generate_pack(nvidia_client, config.MODEL_NAME, data))
+    except PackInputError as error:
+        return jsonify({"error": str(error)}), 400
+    except Exception:
+        app.logger.exception("Production pack generation failed")
+        return jsonify({"error": "Generation failed. Please try again."}), 502
 
 
 # --- STANDALONE CHAT ROUTES ---

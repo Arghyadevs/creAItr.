@@ -49,15 +49,17 @@ export default function PhotoEditor({ projectId, token }) {
 
     // Load project media on mount
     useEffect(() => {
-        if (projectId) {
+        if (projectId && token) {
             loadProjectMedia();
         }
-    }, [projectId]);
+    }, [projectId, token]);
 
     const loadProjectMedia = async () => {
         setLoadingMedia(true);
         try {
-            const response = await fetch(`${API_BASE_URL}/projects/${projectId}/workspace/media`);
+            const response = await fetch(`${API_BASE_URL}/projects/${projectId}/workspace/media`, {
+                headers: { Authorization: `Bearer ${token}` },
+            });
             const data = await response.json();
             const images = (data.media || []).filter(m => m.type === "image");
             setProjectImages(images);
@@ -114,6 +116,7 @@ export default function PhotoEditor({ projectId, token }) {
 
             const response = await fetch(`${API_BASE_URL}/projects/${projectId}/workspace/upload`, {
                 method: "POST",
+                headers: { Authorization: `Bearer ${token}` },
                 body: formData,
             });
 
